@@ -1,4 +1,4 @@
-name: iOS Companion (unsigned compile check)
+name: iOS Companion (simulator check + unsigned IPA)
 
 on:
   workflow_dispatch:
@@ -7,9 +7,12 @@ on:
       - "ios/**"
       - ".github/workflows/ios-build.yml"
 
+permissions:
+  contents: write
+
 jobs:
   build:
-    name: Build JarvisCompanion for iOS Simulator
+    name: Build JarvisCompanion (simulator + unsigned device IPA)
     runs-on: macos-15
     timeout-minutes: 30
     defaults:
@@ -44,3 +47,66 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             build
+
+      # Сборка под реальный iPhone (arm64) без сертификата. Подпись — ad-hoc (codesign -s -),
+      # без привязки к Apple ID/сертификату; TrollStore при установке переподписывает приложение сам.
+      - name: Build (unsigned, device arm64)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project JarvisCompanion.xcodeproj \
+            -scheme JarvisCompanion \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd_device" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package unsigned IPA (TrollStore)
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/dd_device/Build/Products/Release-iphoneos/JarvisCompanion.app"
+          test -d "$APP"
+          # Ad-hoc подпись без сертификата: валидная подпись кода, не привязанная к Apple ID.
+          codesign --force --sign - --timestamp=none --deep "$APP"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          echo "--- binary ---"
+          file "$APP/JarvisCompanion"
+          lipo -info "$APP/JarvisCompanion"
+          echo "--- bundle ---"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :MinimumOSVersion" "$APP/Info.plist"
+          rm -rf "$RUNNER_TEMP/pkg"
+          mkdir -p "$RUNNER_TEMP/pkg/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/pkg/Payload/"
+          cd "$RUNNER_TEMP/pkg"
+          zip -qry "$RUNNER_TEMP/JarvisCompanion-unsigned.ipa" Payload
+          ls -l "$RUNNER_TEMP/JarvisCompanion-unsigned.ipa"
+          shasum -a 256 "$RUNNER_TEMP/JarvisCompanion-unsigned.ipa"
+          unzip -l "$RUNNER_TEMP/JarvisCompanion-unsigned.ipa" | head -n 30
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JarvisCompanion-unsigned-ipa
+          path: ${{ runner.temp }}/JarvisCompanion-unsigned.ipa
+          if-no-files-found: error
+
+      # Публикуем IPA в GitHub Release, чтобы была прямая ссылка на скачивание без логина.
+      - name: Publish release with IPA (direct download link)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="ios-unsigned-latest"
+          IPA="$RUNNER_TEMP/JarvisCompanion-unsigned.ipa"
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "JarvisCompanion — unsigned IPA (TrollStore)" \
+              --notes "Неподписанный (ad-hoc) IPA для установки через TrollStore. Собран автоматически из коммита $GITHUB_SHA. Прямая ссылка: https://github.com/$GITHUB_REPOSITORY/releases/latest/download/JarvisCompanion-unsigned.ipa"
+          fi
+          gh release upload "$TAG" "$IPA" --repo "$GITHUB_REPOSITORY" --clobber
