@@ -2,7 +2,7 @@
 
 Нативное iOS-приложение-компаньон для «Станции Джарвис» (этап 8 плана). Написано на SwiftUI + CoreBluetooth, проект для Xcode генерируется через [XcodeGen](https://github.com/yonaskolb/XcodeGen) из `project.yml`.
 
-> **Статус проверки.** 21.12.2026 сборка для симулятора прошла в GitHub Actions (`.github/workflows/ios-build.yml`, runner `macos-15`, Xcode 16.4, XcodeGen 2.49.1, `xcodebuild ... -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO`): `** BUILD SUCCEEDED **`. Приложение **не запускалось** ни в симуляторе, ни на реальном iPhone XR: поведение на устройстве (включая приём адреса JARVIS DROP из BLE-рекламы станции) не проверялось. Для установки на iPhone нужна подпись (сертификат/provisioning), сборка в CI — только проверка компиляции.
+> **Статус проверки.** 21.12.2026 в GitHub Actions (`.github/workflows/ios-build.yml`, runner `macos-15`, Xcode 16.4, XcodeGen 2.49.1) проходят две сборки: для симулятора (проверка компиляции) и для реального iPhone (Release, arm64, без сертификата, ad-hoc подпись `codesign -s -`). Из второй собирается неподписанный IPA и публикуется в GitHub Release — его можно установить через TrollStore. Приложение **не запускалось** ни в симуляторе, ни на реальном iPhone XR: поведение на устройстве (включая приём адреса JARVIS DROP из BLE-рекламы станции) не проверялось. Обычная установка без TrollStore требует подписи (сертификат/provisioning).
 
 ## Что делает приложение
 
@@ -17,7 +17,7 @@
    - форма задерживается наверху, плавно летит в центр, затем мягко «дышит»;
    - после этого открывается экран JARVIS DROP — сайт станции **на весь экран**.
    Генератор звёзд повторяет LCG из HTML-версии (тот же seed и порядок вызовов), поэтому звёздное поле совпадает с утверждённой анимацией. В самой HTML-версии (`jarvis_companion_animation_v3.html` и её копия `animation.html` на станции) запуск по нажатию/касанию/клавишам убран: страница автоматически проигрывает анимацию и затем открывает `/` — сайт станции (для `http://`/`https://`; локальный файл просто проигрывает анимацию). `?autostart=0` отключает автозапуск для отладки, `window.JarvisProximity.start()` запускает вручную.
-5. **JARVIS DROP внутри приложения** — `WKWebView` со страницей станции `http://<ip>:4444/` (Android-приложение, `DropServer`: дизайн `jarvis_drop_reference_v12.html` + рабочий JS загрузки музыки и мемов по Wi‑Fi). Адрес автоматически берётся из BLE-рекламы станции (`ble.stationDropURL`). Когда адрес есть, сайт открывается **на весь экран**: без верхней панели приложения, с отключёнными статус-баром и нижней полоской (`.statusBarHidden(true)`, `.persistentSystemOverlays(.hidden)`, `contentInsetAdjustmentBehavior = .never`). Ручной адрес (`@AppStorage("jarvisDropURL")`) — запасной: он задаётся на экране-подсказке, который показывается, только если ни BLE-адреса, ни ручного адреса нет.
+5. **JARVIS DROP внутри приложения** — `WKWebView` со страницей станции `http://<ip>:4444/` (Android-приложение, `DropServer`: дизайн `jarvis_drop_reference_v12.html` + рабочий JS загрузки музыки и мемов по Wi‑Fi). Адрес автоматически берётся из BLE-рекламы станции (`ble.stationDropURL`). Когда адрес есть, сайт открывается **на весь экран**: без верхней панели приложения, с отключёнными статус-баром и (на iOS 16+) нижней полоской (`.statusBarHidden(true)`, `.persistentSystemOverlays(.hidden)` под `#available(iOS 16.0, *)`, `contentInsetAdjustmentBehavior = .never`). Ручной адрес (`@AppStorage("jarvisDropURL")`) — запасной: он задаётся на экране-подсказке, который показывается, только если ни BLE-адреса, ни ручного адреса нет.
    - На экране DROP доступны выбор файлов, выбор раздела «Музыка»/«Мемы», реальный прогресс загрузки и понятные ошибки (неподходящий формат, слишком большой файл, нет связи со станцией).
 
 ## Ограничения iOS, о которых нужно знать
@@ -42,7 +42,23 @@ open JarvisCompanion.xcodeproj
 
 ### Вариант 2. GitHub Actions
 
-Workflow `.github/workflows/ios-build.yml` запускается вручную (`workflow_dispatch`) или при push в `ios/`. На `macos-14` он ставит XcodeGen, генерирует проект и собирает **неподписанную** сборку под симулятор (`generic/platform=iOS Simulator`) — это проверка компиляции. Для сборки под устройство нужен сертификат и provisioning profile, которых в репозитории нет.
+Workflow `.github/workflows/ios-build.yml` запускается вручную (`workflow_dispatch`) или при push в `ios/`. На `macos-15` он ставит XcodeGen, генерирует проект и собирает:
+
+1. **Симулятор** (`generic/platform=iOS Simulator`) — проверка компиляции.
+2. **Устройство** (`generic/platform=iOS`, Release, arm64) без сертификата; приложение подписывается ad-hoc (`codesign --sign -`), упаковывается в `JarvisCompanion-unsigned.ipa` и публикуется в GitHub Release `ios-unsigned-latest`.
+
+Прямая ссылка на IPA (без логина):
+`https://github.com/pomuks228-code/KimiStation/releases/latest/download/JarvisCompanion-unsigned.ipa`
+
+### Установка через TrollStore
+
+IPA собран под реальный iPhone (arm64), минимальная версия — iOS 15.0, без сертификата и provisioning profile. TrollStore при установке сам переподписывает приложение. Порядок:
+
+1. Скачать IPA по ссылке выше (или из раздела Releases репозитория).
+2. Открыть файл в TrollStore → Install.
+3. При первом запуске разрешить Bluetooth и локальную сеть.
+
+Если нужна обычная установка (без TrollStore), потребуется сертификат Apple и provisioning profile — в CI их нет.
 
 ## Файлы
 

@@ -40,7 +40,7 @@ struct DropScreen: View {
             }
         }
         .statusBarHidden(validURL != nil)
-        .persistentSystemOverlays(validURL != nil ? .hidden : .automatic)
+        .modifier(PersistentOverlaysModifier(hidden: validURL != nil))
     }
 
     private var notConfiguredView: some View {
@@ -87,6 +87,21 @@ struct DropScreen: View {
         .padding(.horizontal, 28)
         .padding(.top, 56)
         .frame(maxWidth: 460)
+    }
+}
+
+/// `.persistentSystemOverlays` есть только с iOS 16. На iOS 15 оставляем системные элементы как есть
+/// (статус-бар всё равно скрывается через `.statusBarHidden`).
+private struct PersistentOverlaysModifier: ViewModifier {
+    let hidden: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.persistentSystemOverlays(hidden ? .hidden : .automatic)
+        } else {
+            content
+        }
     }
 }
 
