@@ -60,10 +60,18 @@ struct ContentView: View {
         .onAppear {
             ble.start()
         }
-        .onChange(of: ble.stationDetected) { detected in
-            guard detected, screen == .waiting else { return }
+        // Анимация запускается только по подносу телефона к станции (рост RSSI), а не по самому
+        // факту видимости станции при запуске приложения.
+        .onChange(of: ble.approachCount) { count in
+            guard count > 0, screen == .waiting else { return }
             withAnimation(.easeInOut(duration: 0.25)) {
                 screen = .animating
+            }
+        }
+        .onChange(of: screen) { newScreen in
+            // Как только анимация запущена, дальнейшее сканирование не нужно.
+            if newScreen != .waiting {
+                ble.pauseScanning()
             }
         }
         .sheet(isPresented: $showSettings) {

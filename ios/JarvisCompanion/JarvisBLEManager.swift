@@ -5,8 +5,9 @@ import Combine
 /// BLE-связь с Джарвис Станцией.
 ///
 ///  - Central: сканирует рекламу станции по кастомному UUID `6B1A0002-...` (его рекламирует
-///    Android-приложение в KimaService/PresenceManager). Как только станция найдена, публикует
-///    `stationDetected = true` (запускает анимацию поднесения).
+///    Android-приложение в KimaService/PresenceManager). Анимация поднесения запускается не по
+///    самому факту видимости станции, а по подносу: когда сглаженный RSSI устойчиво растёт
+///    относительно фонового уровня и телефон оказывается близко (`approachCount` растёт).
 ///  - В manufacturer data той же рекламы станция передаёт адрес своего сайта JARVIS DROP:
 ///    company ID `0x4A56` (JARVIS, в эфире little-endian `56 4A`) + 6 байт
 ///    `[port hi, port lo, ip0, ip1, ip2, ip3]`. Из них получается `http://<ip>:<port>/`
@@ -29,7 +30,22 @@ final class JarvisBLEManager: NSObject, ObservableObject, CBCentralManagerDelega
     /// Company ID производителя в BLE-рекламе станции (0x4A56 = «JV»).
     static let jarvisCompanyId: UInt16 = 0x4A56
 
+    /// Порог «телефон близко»: сглаженный RSSI не слабее этого значения (примерно < 0.5–1 м).
+    static let approachNearRssi: Double = -58.0
+    /// Минимальный рост RSSI относительно самого слабого уровня с последнего срабатывания.
+    static let approachRiseDb: Double = 8.0
+    /// Сколько секунд подряд должны выполняться оба условия, чтобы засчитать поднос.
+    static let approachHoldSeconds: TimeInterval = 0.8
+    /// Пауза после срабатывания, чтобы один поднос не запускал анимацию повторно.
+    static let approachCooldownSeconds: TimeInterval = 3.0
+    /// Сколько первых пакетов используется только для калибровки фонового RSSI.
+    static let approachWarmupSamples = 3
+
+    /// Станция видна в эфире (для статуса). Само по себе не запускает анимацию.
     @Published var stationDetected = false
+    /// Счётчик срабатываний «телефон поднесли к станции»: растёт, когда RSSI устойчиво вырос
+    /// относительно фонового уровня и телефон оказался близко.
+    @Published var approachCount = 0
     @Published var stationName: String = ""
     /// Адрес сайта JARVIS DROP, полученный от станции по BLE (например, `http://192.168.31.228:4444/`).
     @Published var stationDropURL: String?
@@ -40,7 +56,14 @@ final class JarvisBLEManager: NSObject, ObservableObject, CBCentralManagerDelega
     private var isScanning = false
     private var isAdvertising = false
     private var started = false
-    private var scanStopWorkItem: DispatchWorkItem?
+    private var scanPaused = false
+
+    // Детектор подноса по RSSI.
+    private var rssiEma: Double?
+    private var rssiBaseline: Double?
+    private var warmupSamples: [Double] = []
+    private var nearSince: TimeInterval?
+    private var lastApproachAt: TimeInterval = 0
 
     func start() {
         guard !started else { return }
@@ -58,7 +81,6 @@ final class JarvisBLEManager: NSObject, ObservableObject, CBCentralManagerDelega
     }
 
     deinit {
-        scanStopWorkItem?.cancel()
         if isScanning { central?.stopScan() }
         if isAdvertising { peripheralManager?.stopAdvertising() }
     }
@@ -90,18 +112,30 @@ final class JarvisBLEManager: NSObject, ObservableObject, CBCentralManagerDelega
     }
 
     private func resetScanState() {
-        scanStopWorkItem?.cancel()
-        scanStopWorkItem = nil
         isScanning = false
+        resetApproachTracking()
+    }
+
+    private func resetApproachTracking() {
+        rssiEma = nil
+        rssiBaseline = nil
+        warmupSamples.removeAll(keepingCapacity: true)
+        nearSince = nil
     }
 
     private func startScanningIfNeeded() {
-        guard let central, central.state == .poweredOn, !isScanning, !stationDetected else { return }
+        guard let central, central.state == .poweredOn, !isScanning, !scanPaused else { return }
         isScanning = true
         central.scanForPeripherals(
             withServices: [Self.stationServiceUUID],
             options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
         )
+    }
+
+    /// Останавливает BLE-сканирование, когда анимация уже запущена (экран ушёл с ожидания).
+    func pauseScanning() {
+        scanPaused = true
+        stopScanning()
     }
 
     func centralManager(
@@ -124,22 +158,66 @@ final class JarvisBLEManager: NSObject, ObservableObject, CBCentralManagerDelega
             }
         }
 
-        let firstDetection = !stationDetected
-        if firstDetection {
+        if !stationDetected {
             stationName = name.isEmpty ? "Jarvis Station" : name
             stationDetected = true
         }
 
-        // Как только адрес получен — сканирование останавливаем. Если в этом пакете manufacturer
-        // data ещё не было, продолжаем слушать дубликаты (следующий пакет/scan response), но не
-        // дольше 8 секунд после первого обнаружения станции.
-        if stationDropURL != nil {
-            stopScanning()
-        } else if firstDetection {
-            scheduleScanStopFallback()
-        }
+        // Сканирование не останавливаем ни после получения адреса, ни по таймауту: иначе поднос,
+        // сделанный позже, уже не будет замечен. Скан остановит ContentView при запуске анимации.
+        processApproach(rssi: RSSI.doubleValue)
 
         bluetoothStatus = dropStatusText(rssi: RSSI.intValue)
+    }
+
+    /// Детектор подноса: EMA сглаживает шум RSSI, база — самый слабый уровень с запуска/последнего
+    /// срабатывания. Поднос засчитывается, когда телефон одновременно близко (RSSI ≥ −58 дБм) и
+    /// сигнал вырос минимум на 8 дБ относительно базы и держится так не меньше 0.8 с.
+    /// Так запуск приложения рядом со станцией не запускает анимацию: без реального приближения
+    /// роста относительно базы нет.
+    private func processApproach(rssi: Double) {
+        guard rssi < 0, rssi > -120 else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+
+        // Первые пакеты — только калибровка: берём медиану, чтобы случайный слабый или сильный
+        // пакет не стал ложной базой и не вызвал анимацию сразу при запуске.
+        if rssiEma == nil {
+            warmupSamples.append(rssi)
+            guard warmupSamples.count >= Self.approachWarmupSamples else { return }
+            let sorted = warmupSamples.sorted()
+            let median = sorted[sorted.count / 2]
+            warmupSamples.removeAll(keepingCapacity: true)
+            rssiEma = median
+            rssiBaseline = median
+            return
+        }
+
+        let alpha = 0.35
+        let previous = rssiEma ?? rssi
+        let ema = previous + alpha * (rssi - previous)
+        rssiEma = ema
+
+        let baseline = min(rssiBaseline ?? ema, ema)
+        rssiBaseline = baseline
+
+        let nearAndRising = ema >= Self.approachNearRssi && (ema - baseline) >= Self.approachRiseDb
+        guard nearAndRising else {
+            nearSince = nil
+            return
+        }
+
+        if let since = nearSince {
+            guard now - since >= Self.approachHoldSeconds,
+                  now - lastApproachAt >= Self.approachCooldownSeconds else { return }
+            nearSince = nil
+            lastApproachAt = now
+            // Текущий близкий уровень становится новой базой: если телефон оставить у станции,
+            // повторного срабатывания не будет, пока он не отдалится и не приблизится снова.
+            rssiBaseline = ema
+            approachCount += 1
+        } else {
+            nearSince = now
+        }
     }
 
     /// Разбор manufacturer data станции: company ID 0x4A56 (little-endian `56 4A`) + 6 байт
@@ -165,23 +243,7 @@ final class JarvisBLEManager: NSObject, ObservableObject, CBCentralManagerDelega
         return base
     }
 
-    private func scheduleScanStopFallback() {
-        guard scanStopWorkItem == nil else { return }
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.scanStopWorkItem = nil
-            if self.isScanning {
-                self.stopScanning()
-                self.bluetoothStatus = "Станция найдена: \(self.stationName) — адрес JARVIS DROP по BLE не получен. Проверь Wi‑Fi или укажи адрес вручную в настройках."
-            }
-        }
-        scanStopWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8.0, execute: work)
-    }
-
     private func stopScanning() {
-        scanStopWorkItem?.cancel()
-        scanStopWorkItem = nil
         if isScanning {
             isScanning = false
             central?.stopScan()
