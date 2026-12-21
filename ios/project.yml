@@ -1,0 +1,43 @@
+name: JarvisCompanion
+options:
+  bundleIdPrefix: com.kimistation
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  JarvisCompanion:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: JarvisCompanion
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.kimistation.jarviscompanion
+        PRODUCT_NAME: JarvisCompanion
+        INFOPLIST_FILE: JarvisCompanion/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MACCATALYST: NO
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+schemes:
+  JarvisCompanion:
+    build:
+      targets:
+        JarvisCompanion: all
+    run:
+      config: Debug
+    archive:
+      config: Release
