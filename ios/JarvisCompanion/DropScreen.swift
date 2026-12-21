@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import Combine
 
 /// Ошибка загрузки страницы станции в WKWebView.
 struct DropWebFailure {
@@ -9,62 +10,231 @@ struct DropWebFailure {
     let technical: String
 }
 
-/// События WKWebView для экрана JARVIS DROP.
-enum DropWebEvent {
-    case loaded
-    case failed(DropWebFailure)
-}
-
 /// Состояние загрузки страницы станции.
-private enum DropLoadState {
+enum DropLoadState {
     case loading
     case loaded
     case failed(DropWebFailure)
 }
 
-/// Экран JARVIS DROP внутри приложения.
-///
-/// Станция хостит страницу DROP сама — `http://<ip>:4444/` (Android-приложение, `DropServer`).
-/// Адрес станция передаёт по BLE в manufacturer data рекламы; `JarvisBLEManager` разбирает его
-/// в `stationDropURL`, и `ContentView` подставляет сюда автоматически. Ручной адрес из настроек —
-/// запасной вариант (например, если станция ещё не обновилась или BLE-данные не пришли).
-/// Если адреса нет совсем, показывается подсказка проверить общую Wi‑Fi-сеть.
+/// Проверяет и разбирает адрес страницы станции: только http/https с непустым хостом.
+func dropValidURL(from urlString: String) -> URL? {
+    let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty,
+          let url = URL(string: trimmed),
+          let scheme = url.scheme?.lowercased(),
+          scheme == "http" || scheme == "https",
+          let host = url.host, !host.isEmpty
+    else { return nil }
+    return url
+}
+
+/// Общий браузер JARVIS DROP. Создаётся один раз в `ContentView` и живёт всё время работы
+/// приложения, поэтому страница станции начинает грузиться в фоне сразу при открытии — как
+/// только появился адрес (из BLE-рекламы станции или из запасных настроек), пока идут экран
+/// ожидания и анимация подноса. К переходу на DROP страница обычно уже загружена и показывается
+/// сразу, без экрана загрузки.
+final class DropBrowserModel: NSObject, ObservableObject, WKNavigationDelegate {
+    @Published private(set) var loadState: DropLoadState = .loading
+
+    /// Единственный WKWebView приложения; его показывает `DropWebView`.
+    let webView: WKWebView
+
+    private var currentURL: URL?
+    private var awaitingFinish = false
+    private var timeoutWork: DispatchWorkItem?
+    private static let loadTimeout: TimeInterval = 10.0
+
+    override init() {
+        let configuration = WKWebViewConfiguration()
+        configuration.allowsInlineMediaPlayback = true
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.isOpaque = false
+        webView.backgroundColor = UIColor(red: 0.008, green: 0.012, blue: 0.031, alpha: 1)
+        webView.scrollView.backgroundColor = UIColor(red: 0.008, green: 0.012, blue: 0.031, alpha: 1)
+        // Страница DROP рисуется от края до края (viewport-fit=cover, тёмный фон под статус-баром).
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        self.webView = webView
+        super.init()
+        webView.navigationDelegate = self
+    }
+
+    /// Запускает фоновую загрузку, когда адрес появился или сменился. Повторный вызов с тем же
+    /// адресом ничего не перезагружает.
+    func prepare(url: URL?) {
+        guard let url else {
+            if currentURL != nil {
+                currentURL = nil
+                awaitingFinish = false
+                cancelTimeout()
+                webView.stopLoading()
+                loadState = .loading
+            }
+            return
+        }
+        guard currentURL != url else { return }
+        load(url)
+    }
+
+    /// Повторная загрузка текущего адреса (кнопка «Повторить»).
+    func retry() {
+        guard let currentURL else { return }
+        load(currentURL)
+    }
+
+    /// Если фоновая загрузка не удалась, пробуем ещё раз в момент открытия DROP: например,
+    /// первый запрос мог не пройти, пока пользователь ещё не разрешил «Локальную сеть».
+    /// Если и повтор не удался, экран ошибки с кнопкой «Повторить» останется.
+    func retryIfFailedOnPresent() {
+        guard case .failed = loadState else { return }
+        retry()
+    }
+
+    private func load(_ url: URL) {
+        currentURL = url
+        awaitingFinish = true
+        loadState = .loading
+        scheduleTimeout(url: url)
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        webView.load(request)
+    }
+
+    // MARK: Таймаут
+
+    private func scheduleTimeout(url: URL) {
+        timeoutWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.awaitingFinish, self.currentURL == url else { return }
+            self.awaitingFinish = false
+            self.timeoutWork = nil
+            self.webView.stopLoading()
+            self.loadState = .failed(DropWebFailure(
+                summary: "Станция не ответила за 10 секунд.",
+                technical: "timeout 10s · \(url.absoluteString)"
+            ))
+        }
+        timeoutWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.loadTimeout, execute: work)
+    }
+
+    private func cancelTimeout() {
+        timeoutWork?.cancel()
+        timeoutWork = nil
+    }
+
+    // MARK: WKNavigationDelegate
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard awaitingFinish else { return }
+        awaitingFinish = false
+        cancelTimeout()
+        loadState = .loaded
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        handleFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        handleFailure(error)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame,
+           let http = navigationResponse.response as? HTTPURLResponse,
+           http.statusCode >= 400 {
+            awaitingFinish = false
+            cancelTimeout()
+            decisionHandler(.cancel)
+            loadState = .failed(DropWebFailure(
+                summary: "Станция ответила ошибкой HTTP \(http.statusCode).",
+                technical: "HTTP \(http.statusCode) · \(http.url?.absoluteString ?? currentURL?.absoluteString ?? "")"
+            ))
+            return
+        }
+        decisionHandler(.allow)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        awaitingFinish = false
+        cancelTimeout()
+        loadState = .failed(DropWebFailure(
+            summary: "Процесс отображения страницы завершился. Нажми «Повторить».",
+            technical: "webContentProcessDidTerminate · \(currentURL?.absoluteString ?? "")"
+        ))
+    }
+
+    private func handleFailure(_ error: Error) {
+        let ns = error as NSError
+        // -999 (NSURLErrorCancelled) приходит при повторной загрузке/остановке — не показываем.
+        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
+        guard awaitingFinish else { return }
+        awaitingFinish = false
+        cancelTimeout()
+        loadState = .failed(Self.makeFailure(from: ns))
+    }
+
+    private static func makeFailure(from ns: NSError) -> DropWebFailure {
+        let technical = "\(ns.domain) \(ns.code): \(ns.localizedDescription)"
+        guard ns.domain == NSURLErrorDomain else {
+            return DropWebFailure(
+                summary: "Страница станции не загрузилась: \(ns.localizedDescription)",
+                technical: technical
+            )
+        }
+        let summary: String
+        switch ns.code {
+        case NSURLErrorTimedOut:
+            summary = "Станция не ответила вовремя."
+        case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
+             NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
+             NSURLErrorDNSLookupFailed, NSURLErrorInternationalRoamingOff,
+             NSURLErrorDataNotAllowed:
+            summary = "Не удалось подключиться к станции. Проверь Wi‑Fi и доступ к локальной сети."
+        case NSURLErrorAppTransportSecurityRequiresSecureConnection:
+            summary = "iOS заблокировала HTTP-запрос к станции (ATS)."
+        default:
+            summary = "Страница станции не загрузилась: \(ns.localizedDescription)"
+        }
+        return DropWebFailure(summary: summary, technical: technical)
+    }
+}
+
+/// Постоянный WKWebView приложения (принадлежит `DropBrowserModel`). Всегда находится в иерархии
+/// `ContentView`: в ожидании и анимации скрыт, но страница уже грузится; в состоянии `.drop`
+/// показывается сразу.
+struct DropWebView: UIViewRepresentable {
+    let model: DropBrowserModel
+
+    func makeUIView(context: Context) -> WKWebView {
+        model.webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+}
+
+/// Наложение поверх WKWebView в состоянии `.drop`: экран загрузки (если фоновая загрузка ещё
+/// не завершилась), экран ошибки или подсказка при отсутствии адреса. Когда страница уже
+/// загружена — в том числе в фоне до окончания анимации — наложения нет, и сайт станции виден
+/// сразу после анимации.
 struct DropScreen: View {
     let urlString: String
+    let loadState: DropLoadState
     let stationName: String
-    let onReplay: () -> Void
+    let onRetry: () -> Void
     let onSettings: () -> Void
-
-    @State private var loadState: DropLoadState = .loading
-    @State private var reloadToken = 0
+    let onReplay: () -> Void
     @Environment(\.openURL) private var openURL
 
     private var validURL: URL? {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
-              let scheme = url.scheme?.lowercased(),
-              scheme == "http" || scheme == "https",
-              let host = url.host, !host.isEmpty
-        else { return nil }
-        return url
+        dropValidURL(from: urlString)
     }
 
     var body: some View {
         ZStack {
-            Color(red: 0.008, green: 0.012, blue: 0.031)
-                .ignoresSafeArea()
-
             if let url = validURL {
-                // Сайт станции открывается на весь экран: без верхней панели и без отступов
-                // под статус-бар и «домашнюю» полоску.
-                DropWebView(
-                    url: url,
-                    reloadToken: reloadToken,
-                    onEvent: handleWebEvent
-                )
-                .ignoresSafeArea()
-
                 switch loadState {
                 case .loading:
                     loadingOverlay(url: url)
@@ -79,24 +249,6 @@ struct DropScreen: View {
         }
         .statusBarHidden(validURL != nil)
         .modifier(PersistentOverlaysModifier(hidden: validURL != nil))
-        .onChange(of: urlString) { _ in
-            loadState = .loading
-            reloadToken += 1
-        }
-    }
-
-    private func handleWebEvent(_ event: DropWebEvent) {
-        switch event {
-        case .loaded:
-            loadState = .loaded
-        case .failed(let failure):
-            loadState = .failed(failure)
-        }
-    }
-
-    private func retry() {
-        loadState = .loading
-        reloadToken += 1
     }
 
     private func openInSafari(_ url: URL) {
@@ -129,7 +281,7 @@ struct DropScreen: View {
                 .truncationMode(.middle)
                 .padding(.horizontal, 24)
 
-            Text("Если страница не откроется за 10 секунд, появится причина и кнопка «Повторить».")
+            Text("Страница уже загружается в фоне. Если она не откроется за 10 секунд, появится причина и кнопка «Повторить».")
                 .font(.system(size: 12))
                 .foregroundColor(.white.opacity(0.45))
                 .multilineTextAlignment(.center)
@@ -189,7 +341,7 @@ struct DropScreen: View {
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
                 VStack(spacing: 10) {
-                    primaryButton("Повторить") { retry() }
+                    primaryButton("Повторить") { onRetry() }
                     secondaryButton("Открыть в Safari") { openInSafari(url) }
                     secondaryButton("Указать адрес вручную") { onSettings() }
                 }
@@ -290,6 +442,8 @@ struct DropScreen: View {
         .padding(.horizontal, 28)
         .padding(.top, 56)
         .frame(maxWidth: 460)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(red: 0.008, green: 0.012, blue: 0.031).ignoresSafeArea())
     }
 }
 
@@ -304,162 +458,6 @@ private struct PersistentOverlaysModifier: ViewModifier {
             content.persistentSystemOverlays(hidden ? .hidden : .automatic)
         } else {
             content
-        }
-    }
-}
-
-/// WKWebView-обёртка для страницы JARVIS DROP: сообщает о загрузке, ошибках, HTTP-статусе и таймауте.
-struct DropWebView: UIViewRepresentable {
-    let url: URL
-    let reloadToken: Int
-    let onEvent: (DropWebEvent) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.allowsInlineMediaPlayback = true
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.isOpaque = false
-        webView.backgroundColor = UIColor(red: 0.008, green: 0.012, blue: 0.031, alpha: 1)
-        webView.scrollView.backgroundColor = UIColor(red: 0.008, green: 0.012, blue: 0.031, alpha: 1)
-        // Страница DROP рисуется от края до края (viewport-fit=cover, тёмный фон под статус-баром).
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
-        webView.navigationDelegate = context.coordinator
-        context.coordinator.load(url: url, token: reloadToken, in: webView)
-        return webView
-    }
-
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        context.coordinator.parent = self
-        if context.coordinator.lastURL != url || context.coordinator.lastToken != reloadToken {
-            context.coordinator.load(url: url, token: reloadToken, in: webView)
-        }
-    }
-
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        var parent: DropWebView
-        private(set) var lastURL: URL?
-        private(set) var lastToken = -1
-        private var awaitingFinish = false
-        private var timeoutWork: DispatchWorkItem?
-
-        private static let loadTimeout: TimeInterval = 10.0
-
-        init(_ parent: DropWebView) {
-            self.parent = parent
-        }
-
-        func load(url: URL, token: Int, in webView: WKWebView) {
-            lastURL = url
-            lastToken = token
-            awaitingFinish = true
-            scheduleTimeout(url: url, webView: webView)
-            var request = URLRequest(url: url)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            webView.load(request)
-        }
-
-        // MARK: Таймаут
-
-        private func scheduleTimeout(url: URL, webView: WKWebView) {
-            timeoutWork?.cancel()
-            let work = DispatchWorkItem { [weak self, weak webView] in
-                guard let self, let webView, self.awaitingFinish else { return }
-                self.awaitingFinish = false
-                self.timeoutWork = nil
-                webView.stopLoading()
-                self.parent.onEvent(.failed(DropWebFailure(
-                    summary: "Станция не ответила за 10 секунд.",
-                    technical: "timeout 10s · \(url.absoluteString)"
-                )))
-            }
-            timeoutWork = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + Self.loadTimeout, execute: work)
-        }
-
-        private func cancelTimeout() {
-            timeoutWork?.cancel()
-            timeoutWork = nil
-        }
-
-        // MARK: WKNavigationDelegate
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            awaitingFinish = false
-            cancelTimeout()
-            parent.onEvent(.loaded)
-        }
-
-        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            handleFailure(error)
-        }
-
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            handleFailure(error)
-        }
-
-        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            if navigationResponse.isForMainFrame,
-               let http = navigationResponse.response as? HTTPURLResponse,
-               http.statusCode >= 400 {
-                awaitingFinish = false
-                cancelTimeout()
-                decisionHandler(.cancel)
-                parent.onEvent(.failed(DropWebFailure(
-                    summary: "Станция ответила ошибкой HTTP \(http.statusCode).",
-                    technical: "HTTP \(http.statusCode) · \(http.url?.absoluteString ?? lastURL?.absoluteString ?? "")"
-                )))
-                return
-            }
-            decisionHandler(.allow)
-        }
-
-        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            awaitingFinish = false
-            cancelTimeout()
-            parent.onEvent(.failed(DropWebFailure(
-                summary: "Процесс отображения страницы завершился. Нажми «Повторить».",
-                technical: "webContentProcessDidTerminate · \(lastURL?.absoluteString ?? "")"
-            )))
-        }
-
-        private func handleFailure(_ error: Error) {
-            let ns = error as NSError
-            // -999 (NSURLErrorCancelled) приходит при повторной загрузке/остановке — не показываем.
-            if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
-            guard awaitingFinish else { return }
-            awaitingFinish = false
-            cancelTimeout()
-            parent.onEvent(.failed(Self.makeFailure(from: ns)))
-        }
-
-        private static func makeFailure(from ns: NSError) -> DropWebFailure {
-            let technical = "\(ns.domain) \(ns.code): \(ns.localizedDescription)"
-            guard ns.domain == NSURLErrorDomain else {
-                return DropWebFailure(
-                    summary: "Страница станции не загрузилась: \(ns.localizedDescription)",
-                    technical: technical
-                )
-            }
-            let summary: String
-            switch ns.code {
-            case NSURLErrorTimedOut:
-                summary = "Станция не ответила вовремя."
-            case NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost,
-                 NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet,
-                 NSURLErrorDNSLookupFailed, NSURLErrorInternationalRoamingOff,
-                 NSURLErrorDataNotAllowed:
-                summary = "Не удалось подключиться к станции. Проверь Wi‑Fi и доступ к локальной сети."
-            case NSURLErrorAppTransportSecurityRequiresSecureConnection:
-                summary = "iOS заблокировала HTTP-запрос к станции (ATS)."
-            default:
-                summary = "Страница станции не загрузилась: \(ns.localizedDescription)"
-            }
-            return DropWebFailure(summary: summary, technical: technical)
         }
     }
 }
