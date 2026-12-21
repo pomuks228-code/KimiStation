@@ -1,6 +1,6 @@
 # Этапы 2–6, 8, 9 — что сделано и как проверять
 
-Документ фиксирует изменения в «Станции Джарвис» после этапа 1 (`build.ps1`). Этап 7 в старом виде (JARVIS DROP отдельным этапом) и этап 10 (мини-дисплей) в задачу не входили. Позже, 21.12.2026, JARVIS DROP реализован в новой связке **BLE + Wi‑Fi-хостинг на станции** — см. раздел «JARVIS DROP: BLE + Wi‑Fi» в конце документа. HTML-прототипы (`jarvis_companion_animation_v3.html`, `jarvis_drop_reference_v12.html`) не изменялись; для сайта станции использованы копии в `KimiStationApp/app/src/main/assets/drop/`.
+Документ фиксирует изменения в «Станции Джарвис» после этапа 1 (`build.ps1`). Этап 7 в старом виде (JARVIS DROP отдельным этапом) и этап 10 (мини-дисплей) в задачу не входили. Позже, 21.12.2026, JARVIS DROP реализован в новой связке **BLE + Wi‑Fi-хостинг на станции** — см. раздел «JARVIS DROP: BLE + Wi‑Fi» в конце документа. `jarvis_drop_reference_v12.html` не изменялся; его вёрстка использована в `KimiStationApp/app/src/main/assets/drop/index.html`. В `jarvis_companion_animation_v3.html` по просьбе пользователя (21.12.2026, вечер) изменено поведение: анимация запускается только автоматически (без нажатия) и затем открывает сайт станции; копия синхронизирована в `assets/drop/animation.html`.
 
 ## Статус проверки (честно)
 
@@ -53,9 +53,9 @@
 
 - SwiftUI-приложение `JarvisCompanion` (iOS 16+, iPhone, проект XcodeGen `ios/project.yml`, workflow `.github/workflows/ios-build.yml`).
 - `JarvisBLEManager.swift`: Central ищет станцию по `6B1A0002-…`, Peripheral рекламирует `6B1A0001-…`.
-- `ProximityAnimationView.swift`: нативная SwiftUI-версия `jarvis_companion_animation_v3.html` — экран ожидания с единственной надписью «Поднеси телефон к Джарвис Станции», звёздное поле с тем же LCG, синяя форма появляется у верхнего края (у «чёлки» iPhone XR), задерживается, летит в центр и мягко плавает.
-- `DropScreen.swift`: после анимации плавно открывается экран JARVIS DROP; если адрес не задан (по умолчанию) — честная заглушка «JARVIS DROP пока не запущен», т.к. сервер этапа 7 не реализован. Адрес настраивается в приложении (шестерёнка) и открывается в `WKWebView`.
-- Подробности и ограничения — в `ios/README.md`. **Приложение не собиралось и не проверялось на iPhone.**
+- `ProximityAnimationView.swift`: нативная SwiftUI-версия `jarvis_companion_animation_v3.html` — экран ожидания с единственной надписью «Поднеси телефон к Джарвис Станции», звёздное поле с тем же LCG, синяя форма появляется у верхнего края (у «чёлки» iPhone XR), задерживается, летит в центр и мягко плавает. Анимация запускается только автоматически при обнаружении станции по BLE; нажатия на экран её не запускают.
+- `DropScreen.swift`: после анимации сайт станции JARVIS DROP открывается на весь экран (без верхней панели, статус-бар и нижняя полоска скрыты); адрес берётся из BLE-рекламы станции. Если адреса нет совсем — подсказка и ручной ввод.
+- Подробности и ограничения — в `ios/README.md`. **Сборка для симулятора проходит в GitHub Actions (21.12.2026); на реальном iPhone приложение не запускалось.**
 
 ## Этап 9. Музыка и AirPlay
 
@@ -70,7 +70,7 @@
 Новые Kotlin-файлы в `KimiStationApp/app/src/main/java/com/kimistation/assistant/`:
 `AsrFusion.kt`, `ConversationMemory.kt`, `DualAsrEngine.kt`, `MusicLibrary.kt`, `MusicController.kt`, `PresenceManager.kt`, `AirPlayController.kt`; позже добавлен `DropServer.kt`.
 
-Ассеты JARVIS DROP (добавлены 21.12.2026): `KimiStationApp/app/src/main/assets/drop/index.html` (рабочая страница DROP по дизайну `jarvis_drop_reference_v12.html`, с JS-загрузчиком) и `KimiStationApp/app/src/main/assets/drop/animation.html` (копия `jarvis_companion_animation_v3.html` без изменений).
+Ассеты JARVIS DROP (добавлены 21.12.2026): `KimiStationApp/app/src/main/assets/drop/index.html` (рабочая страница DROP по дизайну `jarvis_drop_reference_v12.html`, с JS-загрузчиком) и `KimiStationApp/app/src/main/assets/drop/animation.html` (копия `jarvis_companion_animation_v3.html`; с 21.12.2026, вечер, — с автозапуском и переходом на сайт).
 
 Изменены: `KimaService.kt` (переписан, API-ключ оставлен прежний — см. предупреждение ниже), `MainActivity.kt`, `BootReceiver.kt`, `AndroidManifest.xml`.
 
@@ -135,7 +135,7 @@ iOS: `ios/project.yml`, `ios/README.md`, `ios/JarvisCompanion/*`, `.github/workf
    - Имя файла очищается: берётся только базовое имя (без `/` и `\`), удаляются управляющие символы, запрещённые символы заменяются на `_`, расширение — только `[a-z0-9]` и из белого списка раздела.
    - Коды ошибок: 400 (тип/имя/обрыв), 411 (нет Content-Length), 413 (>512 МБ), 415 (формат не для этого раздела), 500 (ошибка записи), 503 (приём остановлен голосом), 507 (мало места). Ответы — JSON `{"ok":true,...}` / `{"ok":false,"error":"..."}`.
 2. **`assets/drop/index.html`** — дизайн, CSS и таймлайн анимации взяты из `jarvis_drop_reference_v12.html` (сам прототип не изменялся); добавлен рабочий JS: выбор файлов (`#fileInput`), «Отправить» → «Музыка»/«Мемы», реальная загрузка через XHR с `upload.onprogress` (вместо декоративных процентов показывается реальный процент), проверка формата/пустого файла/512 МБ до отправки, анимация сборки частиц 10.4 с (при `prefers-reduced-motion` — 0.45 с), «Отправлено!» появляется только после завершения и анимации, и загрузки; при ошибке — окно с текстом ошибки и кнопками «Понятно»/повтор.
-3. **`assets/drop/animation.html`** — побайтовая копия `jarvis_companion_animation_v3.html` (sha256 совпадает, оригинал не изменялся).
+3. **`assets/drop/animation.html`** — копия `jarvis_companion_animation_v3.html` (исходный прототип изменён по просьбе пользователя 21.12.2026, вечер: автозапуск без нажатия и переход на `/`; см. п. 7 ниже).
 4. **`KimaService.kt`** — `DropServer` создаётся и запускается в `onCreate` (сразу после `presence`), останавливается в `onDestroy`; в `onMusicChanged` — `musicLibrary.refresh()`.
    - Голосовые команды в `trySmartCommand` (до веток музыки/громкости): «принимай файлы/музыку/мемы», «включи/открой приём», «включи/открой drop/дроп», «открой файл», «jarvis drop», «джарвис дроп», «airdrop/аирдроп/эйрдроп/air drop» → `openForTransfer()` (включает приём, отвечает адресом по Wi‑Fi и портом 4444); «останови/выключи/закрой/прекрати/отключи приём/drop/дроп» → `closeForTransfer()` (сервер работает, загрузки отклоняются с 503); «статус drop/дроп/приёма», «drop», «дроп», «приём файлов/музыки/мемов» → `statusText()`. `TextNormalizer` режет «ё» на отдельный токен («приём» → «при ем»), поэтому для этих команд `ld = l.replace("при ем", "прием")`.
    - `sysPrompt`: вместо запрета — описание, что приём музыки и мемов по Wi‑Fi на порту 4444 работает, команды открытия/остановки/статуса; другие типы файлов не обещать.
@@ -148,9 +148,13 @@ iOS: `ios/project.yml`, `ios/README.md`, `ios/JarvisCompanion/*`, `.github/workf
 6. **iOS (`ios/JarvisCompanion/`)**:
    - `JarvisBLEManager.swift`: читает `CBAdvertisementDataManufacturerDataKey`, проверяет company ID `0x4A56`, разбирает порт и IPv4 → публикует `stationDropURL` (`http://<ip>:<port>/`). После первого обнаружения станции продолжает слушать дубликаты до получения адреса, но не дольше 8 с, затем останавливает сканирование с подсказкой про Wi‑Fi/ручной адрес.
    - `ContentView.swift`: на экран DROP передаётся `effectiveDropURLString` — сначала адрес из BLE, затем ручной `jarvisDropURL` (запасной).
-   - `DropScreen.swift`: убрана заглушка «JARVIS DROP пока не запущен (этап 7)»; в верхней панели показывается адрес станции; при отсутствии адреса — подсказка «Станция не передала адрес JARVIS DROP…» и кнопка ручного ввода; placeholder настроек — `http://192.168.31.228:4444/`.
+   - `DropScreen.swift`: убрана заглушка «JARVIS DROP пока не запущен (этап 7)»; при наличии адреса сайт станции открывается на весь экран (верхняя панель убрана, `.statusBarHidden(true)`, `.persistentSystemOverlays(.hidden)`, `contentInsetAdjustmentBehavior = .never`); при отсутствии адреса — подсказка «Станция не передала адрес JARVIS DROP…» и кнопка ручного ввода; placeholder настроек — `http://192.168.31.228:4444/`.
    - `Info.plist`: обновлён текст `NSLocalNetworkUsageDescription`; ATS уже разрешал web-контент и локальную сеть (`NSAllowsArbitraryLoadsInWebContent`, `NSAllowsLocalNetworking`).
    - `ios/README.md` обновлён (описание BLE-адреса, автоподключения и статуса проверки).
+7. **Анимация поднесения и полноэкранный сайт (21.12.2026, вечер, по просьбе пользователя)**:
+   - `jarvis_companion_animation_v3.html` и синхронизированная копия `assets/drop/animation.html` (7727 байт, sha256 `fcc5404a83f2f95a…`): убраны обработчики `click`/`keydown` — нажатие, касание и клавиши анимацию больше не запускают; при открытии страница сама запускает анимацию через 0.25 с и через 4.0 с (при `prefers-reduced-motion` — 0.6 с) на `http(s)` делает `window.location.replace('/')` — открывается сайт станции. На `file://` остаётся только анимация. `?autostart=0` отключает автозапуск (для отладки), `window.JarvisProximity.start()` запускает вручную. `jarvis_drop_reference_v12.html` не изменялся.
+   - iOS: `ProximityAnimationView` запускается только при `ble.stationDetected` (`autoStart: true` в состоянии `.animating`, в `.waiting` — `false`; нажатий на экране ожидания нет); после анимации `DropScreen` показывает `WKWebView` на весь экран, без верхней панели и системных полос.
+   - GitHub Actions: создан приватный репозиторий `pomuks228-code/KimiStation` (в рабочей папке проекта git не инициализировался — исходники `ios/**`, workflow и этот файл отправлены из временной копии). Прогон #1 отменён: runner `macos-14` не поддерживается; workflow переведён на `macos-15`. Прогон #2: `** BUILD SUCCEEDED **` (Xcode 16.4, XcodeGen 2.49.1, `-sdk iphonesimulator`, `CODE_SIGNING_ALLOWED=NO`). После правок анимации/DropScreen — прогон #3: `** BUILD SUCCEEDED **`.
 
 ### Проверено на устройстве (Doogee Smini, Android 13, `192.168.31.228`)
 
@@ -163,11 +167,14 @@ iOS: `ios/project.yml`, `ios/README.md`, `ios/JarvisCompanion/*`, `.github/workf
 - Тестовые файлы удалены; в `/sdcard/Music` снова 1 файл (`Emin ft. Jony - Камин.mp3`), в `/sdcard/kima/audio/memes` — 12 мемов.
 - `powerReceiver`: `cmd battery unplug -f` + `cmd battery set ac 1 -f` вызвали системный `ACTION_POWER_CONNECTED`; PID 8921 не изменился, `SecurityException`/`FATAL EXCEPTION` в logcat нет (до правки такой же broadcast в 19:57 ронял сервис).
 - `check_build_ps1.ps1`: `parseErrors=0`, маркеры по 1, `cleanBlockEqual=True` (`$CleanBlock` в `build.ps1` не менялся).
+- Пересборка после правок анимации/DropScreen (21.12.2026 20:38): `gradle assembleDebug --offline` — `EXIT=0`; `KimiStation.apk` 37 514 737 байт, установлен (`Success`), сервис PID 10941; `GET /animation` → 200, 7727 байт, содержит `JarvisProximity`, не содержит `addEventListener('click'`.
+- HTML-анимация проверена в headless Microsoft Edge на ПК: `GET http://192.168.31.228:4444/animation` без параметров через ~9 с виртуального времени уже на странице `<title>JARVIS DROP</title>` (автозапуск без нажатия + переход на `/`); `GET /animation?autostart=0` остаётся на странице анимации (перехода нет, обработчика `click` нет). Это Chromium на ПК, а не iOS Safari/iPhone.
+- iOS-сборка в GitHub Actions: прогон #2 и #3 (после правок анимации) — `** BUILD SUCCEEDED **`; лог прогона #3: Xcode 16.4, XcodeGen 2.49.1, одно предупреждение `appintentsmetadataprocessor` (нет AppIntents.framework), ошибок компиляции Swift нет.
 
 ### Не проверено (честно)
 
 - **Голосовые команды** «принимай файлы», «останови приём файлов», «статус drop» речью на устройстве не проверялись (через adb речь не подать); логика проверена чтением кода. Ветка `accepting=false` (ответ 503 «Приём файлов остановлен на станции») вживую не проверялась по той же причине.
-- **Реальный iPhone**: сборка iOS-приложения (нужен macOS/CI), приём manufacturer data, автоматическое открытие `http://192.168.31.228:4444/` в WKWebView, поведение страницы DROP в iOS (выбор файлов, `:has()` в CSS — нужен iOS 15.4+/16+) и загрузка с iPhone не проверялись.
-- **Сама страница DROP в браузере** (JS-анимация, вёрстка, прогресс-бар) не открывалась — проверены только выдача HTTP и API загрузки. Открыть `http://192.168.31.228:4444/` с телефона/ПК в той же Wi‑Fi и пройти сценарий вручную.
+- **Реальный iPhone**: приложение собрано в CI (симулятор, без подписи), но не запускалось ни на iPhone, ни в симуляторе: не проверены приём manufacturer data, автозапуск анимации при поднесении, полноэкранный `WKWebView` (скрытие статус-бара и нижней полоски), поведение страницы DROP в iOS (выбор файлов, `:has()` в CSS — нужен iOS 15.4+/16+) и загрузка с iPhone. Для установки на iPhone нужна подпись (сертификат/provisioning).
+- **Сама страница DROP в браузере** (визуальная анимация, вёрстка, прогресс-бар) вручную не проверялась — проверены выдача HTTP, API загрузки и автопереход с `/animation` на `/` в headless Edge на ПК. Открыть `http://192.168.31.228:4444/` с телефона/ПК в той же Wi‑Fi и пройти сценарий вручную.
 - **Смена Wi‑Fi IP** и перезапуск BLE-рекламы при смене IP на устройстве не воспроизводились (код есть).
 - Переполнение `AudioRecord` в `DualAsrEngine` (overrun'ы) остаётся известным неисправленным багом — отдельная задача.
