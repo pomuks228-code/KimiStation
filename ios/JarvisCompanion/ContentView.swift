@@ -36,9 +36,10 @@ struct ContentView: View {
                 ProximityAnimationView(
                     autoStart: true,
                     onFinished: {
-                        withAnimation(.easeInOut(duration: 0.45)) {
-                            screen = .drop
-                        }
+                        // Переход на сайт станции — без SwiftUI-анимации и без transition(.opacity):
+                        // WKWebView не должен попадать под анимируемый переход, иначе экран
+                        // может остаться чёрным.
+                        screen = .drop
                     }
                 )
                 .transition(.opacity)
@@ -53,7 +54,6 @@ struct ContentView: View {
                     },
                     onSettings: { showSettings = true }
                 )
-                .transition(.opacity)
             }
         }
         .preferredColorScheme(.dark)
