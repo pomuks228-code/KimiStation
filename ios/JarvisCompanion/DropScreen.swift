@@ -31,69 +31,16 @@ struct DropScreen: View {
                 .ignoresSafeArea()
 
             if let url = validURL {
+                // Сайт станции открывается на весь экран: без верхней панели и без отступов
+                // под статус-бар и «домашнюю» полоску.
                 DropWebView(url: url)
-                    .ignoresSafeArea(.container, edges: .bottom)
+                    .ignoresSafeArea()
             } else {
                 notConfiguredView
             }
         }
-        .overlay(alignment: .top) {
-            topBar
-        }
-    }
-
-    private var subtitle: String {
-        let station = stationName.isEmpty ? "Jarvis Station" : stationName
-        if let url = validURL, let host = url.host, !host.isEmpty {
-            let address = url.port.map { "\(host):\($0)" } ?? host
-            return "\(station) · \(address)"
-        }
-        return station
-    }
-
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("JARVIS DROP")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
-                Text(subtitle)
-                    .font(.system(size: 11))
-                    .foregroundColor(.white.opacity(0.55))
-                    .lineLimit(1)
-            }
-            Spacer()
-            Button(action: onReplay) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.9))
-                    .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .accessibilityLabel("Повторить анимацию")
-            Button(action: onSettings) {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white.opacity(0.9))
-                    .frame(width: 36, height: 36)
-                    .background(Color.white.opacity(0.08))
-                    .clipShape(Circle())
-            }
-            .accessibilityLabel("Настройки адреса JARVIS DROP")
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(Color(red: 0.04, green: 0.06, blue: 0.11).opacity(0.82))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(Color.white.opacity(0.08), lineWidth: 1)
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
+        .statusBarHidden(validURL != nil)
+        .persistentSystemOverlays(validURL != nil ? .hidden : .automatic)
     }
 
     private var notConfiguredView: some View {
@@ -155,6 +102,8 @@ struct DropWebView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = UIColor(red: 0.008, green: 0.012, blue: 0.031, alpha: 1)
         webView.scrollView.backgroundColor = UIColor(red: 0.008, green: 0.012, blue: 0.031, alpha: 1)
+        // Страница DROP рисуется от края до края (viewport-fit=cover, тёмный фон под статус-баром).
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
         return webView
     }
 
