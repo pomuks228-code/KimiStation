@@ -4,7 +4,8 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "ios/**"
+      - "ios/JarvisCompanion/**"
+      - "ios/project.yml"
       - ".github/workflows/ios-build.yml"
 
 permissions:
